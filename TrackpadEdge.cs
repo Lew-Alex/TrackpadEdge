@@ -565,7 +565,7 @@ namespace TrackpadEdge
 
     class EdgeApp : ApplicationContext
     {
-        const float EdgeFraction = 0.12f;   // outer 12% of the pad height is an edge zone
+        const float EdgeFraction = 0.03f;   // outer 3% of the pad height is an edge zone
         const int TypingGuardMs = 500;      // ignore new touches this soon after a keypress
         const float Gain = 1.4f;            // pad width fraction for a full 0..100% sweep = 1/Gain
 
