@@ -95,6 +95,8 @@ namespace TrackpadEdge
 
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 
+        [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
+
         public delegate IntPtr LowLevelKeyboardProc(int code, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll", SetLastError = true)]
@@ -567,6 +569,10 @@ namespace TrackpadEdge
     {
         const float EdgeFraction = 0.03f;   // outer 3% of the pad height is an edge zone
         const int TypingGuardMs = 500;      // ignore new touches this soon after a keypress
+        const float CornerFraction = 0.03f; // bottom corners: within 3% of the side and the bottom
+        const int TapMaxMs = 250;           // a tap is a touch shorter than this
+        const int DoubleTapMs = 500;        // max gap between the two taps / clicks
+        const float DragStart = 0.02f;      // edge slide starts after moving this far
         const float Gain = 1.4f;            // pad width fraction for a full 0..100% sweep = 1/Gain
 
         readonly NotifyIcon tray = new NotifyIcon();
@@ -587,6 +593,11 @@ namespace TrackpadEdge
         static int lastKeyTick = Environment.TickCount - 100000;
         static Native.LowLevelKeyboardProc kbProc = KbHook;
         IntPtr kbHook;
+
+        // corner double tap / click state (corner: -1 bottom-left, 1 bottom-right, 0 neither)
+        bool dragging, buttonDown, pressedThisTouch, movedThisTouch;
+        int downCorner, downTick, lastCorner, lastClickTick;
+        float downX, downY;
 
         public EdgeApp(bool debugMode)
         {
@@ -787,12 +798,31 @@ namespace TrackpadEdge
 
             if (debug && first != null) Log("tip x=" + fx.ToString("0.00") + " y=" + fy.ToString("0.00") + " fingers=" + fingers);
 
-            if (tips == 0) { touching = false; tracking = false; return; }
+            bool button = IsButtonDown(pad, report);
+            bool newPress = button && !buttonDown;
+            buttonDown = button;
+
+            if (tips == 0)
+            {
+                if (touching && !pressedThisTouch && !movedThisTouch && Environment.TickCount - downTick <= TapMaxMs)
+                    RegisterClick(downCorner);
+                touching = false; tracking = false;
+                return;
+            }
 
             if (!touching)
             {
                 touching = true;
                 tracking = false;
+                dragging = false;
+                pressedThisTouch = false;
+                movedThisTouch = fingers != 1;
+                downTick = Environment.TickCount;
+                downX = fx; downY = fy;
+                downCorner = 0;
+                if (fingers == 1 && Environment.TickCount - lastKeyTick > TypingGuardMs && fy > 1f - CornerFraction)
+                    downCorner = fx > 1f - CornerFraction ? 1 : (fx < CornerFraction ? -1 : 0);
+                if (newPress) { pressedThisTouch = true; RegisterClick(downCorner); }
                 if (fingers == 1 && Environment.TickCount - lastKeyTick > TypingGuardMs)
                 {
                     bool bottom = fy > 1f - EdgeFraction;
@@ -810,12 +840,53 @@ namespace TrackpadEdge
                 return;
             }
 
+            if (fingers > 1 || Math.Abs(fx - downX) > DragStart || Math.Abs(fy - downY) > 0.05f) movedThisTouch = true;
+            if (newPress)
+            {
+                pressedThisTouch = true;
+                RegisterClick(movedThisTouch ? 0 : downCorner);
+            }
+
             if (!tracking) return;
             if (fingers > 1 || Environment.TickCount - lastKeyTick < 150) { tracking = false; return; } // second finger = a normal gesture, back off
+
+            if (!dragging)
+            {
+                if (Math.Abs(fx - startX) < DragStart) return; // a resting finger or tap changes nothing
+                dragging = true;
+                startX = fx;
+            }
 
             level = Math.Max(0f, Math.Min(1f, startLevel + (fx - startX) * Gain)); // finger right = more
             if (IsVolume()) { Volume.Set(level); osd.ShowLevel("Volume", level); }
             else { Brightness.Set(level); osd.ShowLevel("Brightness", level); }
+        }
+
+        static bool IsButtonDown(PadInfo pad, byte[] report)
+        {
+            ushort[] usages = new ushort[16];
+            uint len = (uint)usages.Length;
+            if (Native.HidP_GetUsages(0, 0x09, 0, usages, ref len, pad.Preparsed, report, (uint)report.Length) != Native.HIDP_STATUS_SUCCESS) return false;
+            for (int k = 0; k < len; k++) if (usages[k] == 1) return true;
+            return false;
+        }
+
+        // Two taps or clicks in the same bottom corner: right = next track, left = previous track.
+        void RegisterClick(int corner)
+        {
+            int now = Environment.TickCount;
+            if (corner != 0 && corner == lastCorner && now - lastClickTick <= DoubleTapMs)
+            {
+                byte vk = corner > 0 ? (byte)0xB0 : (byte)0xB1;      // VK_MEDIA_NEXT_TRACK / PREV_TRACK
+                Native.keybd_event(vk, 0, 1, IntPtr.Zero);
+                Native.keybd_event(vk, 0, 3, IntPtr.Zero);
+                Log(corner > 0 ? "next track" : "previous track");
+                lastCorner = 0;
+                return;
+            }
+            lastCorner = corner;
+            lastClickTick = now;
+            if (corner != 0) Log("corner tap " + corner);
         }
 
         bool IsVolume() { return swapped ? !edgeIsBottom : edgeIsBottom; }

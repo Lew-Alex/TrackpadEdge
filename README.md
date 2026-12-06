@@ -6,6 +6,8 @@ A small Windows tray app: slide a finger left/right along the edge of your touch
 
 - **Bottom edge** = volume
 - **Top edge** = brightness (laptop screen only)
+- **Double tap / click the bottom-right corner** = next track
+- **Double tap / click the bottom-left corner** = previous track
 
 A frosted-glass level indicator appears on the right side of the screen. Touches that start
 right after a keypress are ignored, to avoid palm triggers while typing.
@@ -27,7 +29,7 @@ No SDK needed; uses the C# compiler built into Windows. Quit the app before rebu
 - `Gain` - swipe sensitivity (default 1.4 = ~70% of pad width for 0-100%)
 
 ## Ideas
-- Media controls: play/pause, next, previous
+- Play/pause gesture
 
 ## License
 [MIT](LICENSE)
