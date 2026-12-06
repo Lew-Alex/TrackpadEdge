@@ -28,3 +28,6 @@ No SDK needed; uses the C# compiler built into Windows. Quit the app before rebu
 
 ## Ideas
 - Media controls: play/pause, next, previous
+
+## License
+[MIT](LICENSE)
