@@ -303,6 +303,7 @@ namespace TrackpadEdge
     class EdgeApp : ApplicationContext
     {
         const float EdgeFraction = 0.03f;   // outer 3% of the pad height is an edge zone
+        const float ReleaseFraction = 0.08f; // a slide lets go if the finger strays this far from its edge
         const int TypingGuardMs = 500;      // ignore new touches this soon after a keypress
         const float CornerFraction = 0.03f; // bottom corners: within 3% of the side and the bottom
         const int TapMaxMs = 250;           // a tap is a touch shorter than this
@@ -582,6 +583,8 @@ namespace TrackpadEdge
             }
 
             if (!tracking) return;
+            float fromEdge = edgeIsBottom ? 1f - fy : fy;
+            if (fromEdge > ReleaseFraction) { tracking = false; return; } // stays released until the finger lifts
             if (fingers > 1 || Environment.TickCount - lastKeyTick < 150) { tracking = false; return; } // second finger = a normal gesture, back off
 
             if (!dragging)

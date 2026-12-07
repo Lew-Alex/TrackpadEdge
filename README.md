@@ -22,6 +22,7 @@ No SDK needed; uses the C# compiler built into Windows. Quit the app before rebu
 
 ## Tuning (top of `EdgeApp` in TrackpadEdge.cs)
 - `EdgeFraction` - edge zone size (default 3% of pad height)
+- `ReleaseFraction` - a slide stops if the finger strays this far from its edge (default 8%)
 - `TypingGuardMs` - how long touches are ignored after a keypress (default 500)
 - `Gain` - swipe sensitivity (default 1.4 = ~70% of pad width for 0-100%)
 
