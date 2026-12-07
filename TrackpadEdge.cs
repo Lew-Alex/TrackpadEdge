@@ -194,7 +194,25 @@ namespace TrackpadEdge
             catch { return 0.5f; }
         }
 
+        static volatile float target;
+        static readonly AutoResetEvent pending = new AutoResetEvent(false);
+        static Thread worker;
+
+        // Changing the volume can take longer than the gap between touchpad reports, so it
+        // runs off the UI thread. Values that arrive while it is busy collapse to the newest.
         public static void Set(float level)
+        {
+            target = level;
+            if (worker == null)
+            {
+                worker = new Thread(delegate() { while (true) { pending.WaitOne(); Apply(target); } });
+                worker.IsBackground = true;
+                worker.Start();
+            }
+            pending.Set();
+        }
+
+        static void Apply(float level)
         {
             try
             {
@@ -337,6 +355,7 @@ namespace TrackpadEdge
         void CaptureBackdrop()
         {
             if (backdrop != null) { backdrop.Dispose(); backdrop = null; }
+            if (baseLayer != null) { baseLayer.Dispose(); baseLayer = null; }
             try
             {
                 Point p = RestPosition();
@@ -376,10 +395,10 @@ namespace TrackpadEdge
         {
             if (wantVisible && Environment.TickCount - lastTick > HoldMs) wantVisible = false;
 
-            if (wantVisible) alpha = Math.Min(255, alpha + 40);
+            if (wantVisible) alpha = Math.Min(255, alpha + 64);
             else alpha = Math.Max(0, alpha - 24);
 
-            shown += (target - shown) * 0.35f;
+            shown += (target - shown) * 0.6f;
             if (Math.Abs(target - shown) < 0.002f) shown = target;
 
             if (alpha == 0 && !wantVisible)
@@ -405,7 +424,9 @@ namespace TrackpadEdge
             return p;
         }
 
-        public Bitmap Compose(float v, bool volume, Bitmap behind)
+        Bitmap baseLayer, baseFor;                   // cached shadow + glass, rebuilt per backdrop
+
+        Bitmap BuildBase(Bitmap behind)
         {
             Bitmap bmp = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb);
             using (Graphics g = Graphics.FromImage(bmp))
@@ -439,7 +460,32 @@ namespace TrackpadEdge
                     }
                     using (Brush tint = new SolidBrush(Color.FromArgb(behind != null ? 160 : 235, 24, 24, 28)))
                         g.FillPath(tint, path);
+                }
+            }
+            return bmp;
+        }
 
+        public Bitmap Compose(float v, bool volume, Bitmap behind)
+        {
+            if (baseLayer == null || baseFor != behind)
+            {
+                if (baseLayer != null) baseLayer.Dispose();
+                baseLayer = BuildBase(behind);
+                baseFor = behind;
+            }
+
+            Bitmap bmp = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.DrawImage(baseLayer, new Rectangle(0, 0, Width, Height), 0, 0, Width, Height, GraphicsUnit.Pixel);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+                g.ScaleTransform(scale, scale);
+
+                RectangleF card = new RectangleF(M, M, W, H);
+                using (GraphicsPath path = Capsule(card))
+                {
                     Color ink = Color.FromArgb(255, 28, 28, 32);
                     DrawContent(g, card, v, volume, Color.White);
 
