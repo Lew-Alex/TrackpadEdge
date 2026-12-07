@@ -304,6 +304,8 @@ namespace TrackpadEdge
     {
         const float EdgeFraction = 0.03f;   // outer 3% of the pad height is an edge zone
         const float ReleaseFraction = 0.08f; // a slide lets go if the finger strays this far from its edge
+        const float HoldCorner = 0.06f;     // top-right corner: within 6% of the top and the side
+        const int HoldMs = 1000;            // rest a finger there this long for play/pause
         const int TypingGuardMs = 500;      // ignore new touches this soon after a keypress
         const float CornerFraction = 0.03f; // bottom corners: within 3% of the side and the bottom
         const int TapMaxMs = 250;           // a tap is a touch shorter than this
@@ -333,6 +335,8 @@ namespace TrackpadEdge
         bool dragging, buttonDown, pressedThisTouch, movedThisTouch;
         int downCorner, downTick, lastCorner, lastClickTick;
         float downX, downY;
+        readonly System.Windows.Forms.Timer holdTimer = new System.Windows.Forms.Timer();
+        float holdX, holdY;
 
         public EdgeApp(bool debugMode)
         {
@@ -340,6 +344,14 @@ namespace TrackpadEdge
             if (debug)
                 log = new StreamWriter(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "debug.log"), false) { AutoFlush = true };
 
+            holdTimer.Interval = HoldMs;
+            holdTimer.Tick += delegate
+            {
+                holdTimer.Stop();
+                if (Environment.TickCount - lastKeyTick < HoldMs) return; // typed meanwhile: probably a palm
+                SendMediaKey(0xB3); // VK_MEDIA_PLAY_PAUSE
+                Log("play/pause");
+            };
             swapped = ReadSetting("Swapped") == "1";
             try
             {
@@ -384,7 +396,7 @@ namespace TrackpadEdge
 
             ContextMenuStrip menu = new ContextMenuStrip();
             ToolStripMenuItem en = new ToolStripMenuItem("Enabled") { Checked = true, CheckOnClick = true };
-            en.CheckedChanged += delegate { enabled = en.Checked; if (!enabled) { touching = false; tracking = false; } };
+            en.CheckedChanged += delegate { enabled = en.Checked; if (!enabled) { touching = false; tracking = false; holdTimer.Stop(); } };
             ToolStripMenuItem sw = new ToolStripMenuItem("Swap edges (bottom = brightness)") { Checked = swapped, CheckOnClick = true };
             sw.CheckedChanged += delegate { swapped = sw.Checked; WriteSetting("Swapped", swapped ? "1" : "0"); };
             ToolStripMenuItem auto = new ToolStripMenuItem("Start with Windows") { Checked = GetAutoStart(), CheckOnClick = true };
@@ -536,6 +548,7 @@ namespace TrackpadEdge
             bool button = IsButtonDown(pad, report);
             bool newPress = button && !buttonDown;
             buttonDown = button;
+            if (tips != 1) holdTimer.Stop();
 
             if (tips == 0)
             {
@@ -544,6 +557,16 @@ namespace TrackpadEdge
                 touching = false; tracking = false;
                 return;
             }
+
+            if (!touching && fingers == 1 && fx > 1f - HoldCorner && fy < HoldCorner && Environment.TickCount - lastKeyTick > TypingGuardMs)
+            {
+                holdX = fx; holdY = fy;
+                holdTimer.Stop();
+                holdTimer.Start();
+                Log("hold armed");
+            }
+            else if (holdTimer.Enabled && (fingers > 1 || Math.Abs(fx - holdX) > 0.05f || Math.Abs(fy - holdY) > 0.05f))
+                holdTimer.Stop();
 
             if (!touching)
             {
@@ -582,7 +605,7 @@ namespace TrackpadEdge
                 RegisterClick(movedThisTouch ? 0 : downCorner);
             }
 
-            if (!tracking) return;
+            if (!tracking || holdTimer.Enabled) return; // no brightness change while holding for play/pause
             float fromEdge = edgeIsBottom ? 1f - fy : fy;
             if (fromEdge > ReleaseFraction) { tracking = false; return; } // stays released until the finger lifts
             if (fingers > 1 || Environment.TickCount - lastKeyTick < 150) { tracking = false; return; } // second finger = a normal gesture, back off
@@ -615,8 +638,7 @@ namespace TrackpadEdge
             if (corner != 0 && corner == lastCorner && now - lastClickTick <= DoubleTapMs)
             {
                 byte vk = corner > 0 ? (byte)0xB0 : (byte)0xB1;      // VK_MEDIA_NEXT_TRACK / PREV_TRACK
-                Native.keybd_event(vk, 0, 1, IntPtr.Zero);
-                Native.keybd_event(vk, 0, 3, IntPtr.Zero);
+                SendMediaKey(vk);
                 Log(corner > 0 ? "next track" : "previous track");
                 lastCorner = 0;
                 return;
@@ -624,6 +646,12 @@ namespace TrackpadEdge
             lastCorner = corner;
             lastClickTick = now;
             if (corner != 0) Log("corner tap " + corner);
+        }
+
+        static void SendMediaKey(byte vk)
+        {
+            Native.keybd_event(vk, 0, 1, IntPtr.Zero);
+            Native.keybd_event(vk, 0, 3, IntPtr.Zero);
         }
 
         bool IsVolume() { return swapped ? !edgeIsBottom : edgeIsBottom; }
