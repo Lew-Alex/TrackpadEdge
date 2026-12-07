@@ -2,15 +2,12 @@
 
 A small Windows tray app: slide a finger left/right along the edge of your touchpad.
 
-![Level indicator: volume at 0, 30, 65, 100 and brightness at 55](docs/preview.png)
-
 - **Bottom edge** = volume
 - **Top edge** = brightness (laptop screen only)
 - **Double tap / click the bottom-right corner** = next track
 - **Double tap / click the bottom-left corner** = previous track
 
-A frosted-glass level indicator appears on the right side of the screen. Touches that start
-right after a keypress are ignored, to avoid palm triggers while typing.
+Touches that start right after a keypress are ignored, to avoid palm triggers while typing.
 
 Tray icon menu: Enabled, Swap edges, Start with Windows (on by default), Quit.
 

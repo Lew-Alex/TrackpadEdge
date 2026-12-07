@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.Drawing.Imaging;
 using System.IO;
 using System.Management;
 using System.Runtime.InteropServices;
@@ -77,21 +76,6 @@ namespace TrackpadEdge
             public ushort Usage;
             public ushort U1, U2, U3, U4, U5, U6, U7;
         }
-
-        [StructLayout(LayoutKind.Sequential)] public struct POINT { public int x, y; }
-        [StructLayout(LayoutKind.Sequential)] public struct SIZE { public int cx, cy; }
-        [StructLayout(LayoutKind.Sequential, Pack = 1)]
-        public struct BLENDFUNCTION { public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat; }
-
-        [DllImport("user32.dll", SetLastError = true)]
-        public static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize,
-            IntPtr hdcSrc, ref POINT pptSrc, uint crKey, ref BLENDFUNCTION pblend, uint dwFlags);
-        [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr hwnd);
-        [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
-        [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleDC(IntPtr dc);
-        [DllImport("gdi32.dll")] public static extern bool DeleteDC(IntPtr dc);
-        [DllImport("gdi32.dll")] public static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
-        [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr obj);
 
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 
@@ -283,301 +267,6 @@ namespace TrackpadEdge
         }
     }
 
-    // ------------------------------------------------------------------ on-screen display
-    // Vertical frosted-glass capsule on the right edge; white fill rises with the level.
-    class Osd : Form
-    {
-        const int W = 38, H = 288, M = 24;           // capsule size and shadow margin (logical px)
-        const int EdgeGap = 16;                      // distance from the right screen edge
-        const int HoldMs = 1200;
-
-        bool isVolume = true;
-        float target, shown;
-        int alpha;                                   // 0..255 fade
-        bool wantVisible;
-        int lastTick;
-        readonly float scale;
-        Bitmap backdrop;                             // blurred copy of what is behind the capsule
-        readonly System.Windows.Forms.Timer anim = new System.Windows.Forms.Timer();
-
-        public Osd()
-        {
-            using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) scale = g.DpiX / 96f;
-            FormBorderStyle = FormBorderStyle.None;
-            AutoScaleMode = AutoScaleMode.None;
-            ShowInTaskbar = false;
-            TopMost = true;
-            StartPosition = FormStartPosition.Manual;
-            Size = new Size(Px(W + 2 * M), Px(H + 2 * M));
-            anim.Interval = 15;
-            anim.Tick += OnTick;
-        }
-
-        int Px(float v) { return (int)Math.Round(v * scale); }
-
-        protected override bool ShowWithoutActivation { get { return true; } }
-
-        protected override CreateParams CreateParams
-        {
-            get
-            {
-                CreateParams cp = base.CreateParams;
-                // LAYERED | TRANSPARENT (click-through) | TOOLWINDOW | NOACTIVATE | TOPMOST
-                cp.ExStyle |= 0x00080000 | 0x00000020 | 0x00000080 | 0x08000000 | 0x00000008;
-                return cp;
-            }
-        }
-
-        Point RestPosition()
-        {
-            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-            return new Point(wa.Right - Px(EdgeGap + W + M), wa.Top + (wa.Height - Height) / 2);
-        }
-
-        public void ShowLevel(string text, float v)
-        {
-            bool vol = text == "Volume";
-            v = Math.Max(0f, Math.Min(1f, v));
-            if (!wantVisible || vol != isVolume) shown = v;
-            isVolume = vol;
-            target = v;
-            lastTick = Environment.TickCount;
-            wantVisible = true;
-            if (!Visible)
-            {
-                alpha = 0;
-                CaptureBackdrop();                   // before showing, so we don't capture ourselves
-                Show();
-            }
-            if (!anim.Enabled) anim.Start();
-        }
-
-        void CaptureBackdrop()
-        {
-            if (backdrop != null) { backdrop.Dispose(); backdrop = null; }
-            if (baseLayer != null) { baseLayer.Dispose(); baseLayer = null; }
-            try
-            {
-                Point p = RestPosition();
-                using (Bitmap raw = new Bitmap(Px(W), Px(H)))
-                {
-                    using (Graphics g = Graphics.FromImage(raw))
-                        g.CopyFromScreen(p.X + Px(M), p.Y + Px(M), 0, 0, raw.Size);
-                    backdrop = Blur(raw);
-                }
-            }
-            catch { }
-        }
-
-        static Bitmap Scaled(Bitmap src, int w, int h)
-        {
-            Bitmap dst = new Bitmap(w, h);
-            using (Graphics g = Graphics.FromImage(dst))
-            using (ImageAttributes ia = new ImageAttributes())
-            {
-                g.InterpolationMode = InterpolationMode.HighQualityBilinear;
-                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                ia.SetWrapMode(WrapMode.TileFlipXY);
-                g.DrawImage(src, new Rectangle(0, 0, w, h), 0, 0, src.Width, src.Height, GraphicsUnit.Pixel, ia);
-            }
-            return dst;
-        }
-
-        static Bitmap Blur(Bitmap src)
-        {
-            using (Bitmap a = Scaled(src, Math.Max(1, src.Width / 4), Math.Max(1, src.Height / 4)))
-            using (Bitmap b = Scaled(a, Math.Max(1, src.Width / 14), Math.Max(1, src.Height / 14)))
-            using (Bitmap c = Scaled(b, Math.Max(1, src.Width / 4), Math.Max(1, src.Height / 4)))
-                return Scaled(c, src.Width, src.Height);
-        }
-
-        void OnTick(object sender, EventArgs e)
-        {
-            if (wantVisible && Environment.TickCount - lastTick > HoldMs) wantVisible = false;
-
-            if (wantVisible) alpha = Math.Min(255, alpha + 64);
-            else alpha = Math.Max(0, alpha - 24);
-
-            shown += (target - shown) * 0.6f;
-            if (Math.Abs(target - shown) < 0.002f) shown = target;
-
-            if (alpha == 0 && !wantVisible)
-            {
-                anim.Stop();
-                Hide();
-                return;
-            }
-
-            float t = 1f - alpha / 255f;
-            Point p = RestPosition();
-            using (Bitmap bmp = Compose(shown, isVolume, backdrop))
-                Apply(bmp, p.X + Px(t * t * 28f), p.Y, alpha);   // slides in from the right
-        }
-
-        static GraphicsPath Capsule(RectangleF r)
-        {
-            float d = r.Width;
-            GraphicsPath p = new GraphicsPath();
-            p.AddArc(r.X, r.Y, d, d, 180, 180);
-            p.AddArc(r.X, r.Bottom - d, d, d, 0, 180);
-            p.CloseFigure();
-            return p;
-        }
-
-        Bitmap baseLayer, baseFor;                   // cached shadow + glass, rebuilt per backdrop
-
-        Bitmap BuildBase(Bitmap behind)
-        {
-            Bitmap bmp = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb);
-            using (Graphics g = Graphics.FromImage(bmp))
-            {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
-                g.ScaleTransform(scale, scale);
-
-                RectangleF card = new RectangleF(M, M, W, H);
-
-                // soft shadow
-                for (int i = 14; i >= 1; i--)
-                {
-                    RectangleF s = new RectangleF(card.X - i, card.Y - i + 4, card.Width + 2 * i, card.Height + 2 * i);
-                    using (GraphicsPath sp = Capsule(s))
-                    using (Brush sb = new SolidBrush(Color.FromArgb(4, 0, 0, 0)))
-                        g.FillPath(sb, sp);
-                }
-
-                using (GraphicsPath path = Capsule(card))
-                {
-                    // frosted glass: blurred backdrop + dark tint
-                    if (behind != null)
-                    {
-                        using (TextureBrush tb = new TextureBrush(behind, WrapMode.TileFlipXY))
-                        {
-                            tb.Transform = new Matrix(1f / scale, 0, 0, 1f / scale, card.X, card.Y);
-                            g.FillPath(tb, path);
-                        }
-                    }
-                    using (Brush tint = new SolidBrush(Color.FromArgb(behind != null ? 160 : 235, 24, 24, 28)))
-                        g.FillPath(tint, path);
-                }
-            }
-            return bmp;
-        }
-
-        public Bitmap Compose(float v, bool volume, Bitmap behind)
-        {
-            if (baseLayer == null || baseFor != behind)
-            {
-                if (baseLayer != null) baseLayer.Dispose();
-                baseLayer = BuildBase(behind);
-                baseFor = behind;
-            }
-
-            Bitmap bmp = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb);
-            using (Graphics g = Graphics.FromImage(bmp))
-            {
-                g.DrawImage(baseLayer, new Rectangle(0, 0, Width, Height), 0, 0, Width, Height, GraphicsUnit.Pixel);
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
-                g.ScaleTransform(scale, scale);
-
-                RectangleF card = new RectangleF(M, M, W, H);
-                using (GraphicsPath path = Capsule(card))
-                {
-                    Color ink = Color.FromArgb(255, 28, 28, 32);
-                    DrawContent(g, card, v, volume, Color.White);
-
-                    // level fill, with the icon and number re-drawn dark where covered
-                    if (v > 0.001f)
-                    {
-                        float top = card.Bottom - card.Height * v;
-                        GraphicsState st = g.Save();
-                        g.SetClip(new RectangleF(card.X - 2, top, card.Width + 4, card.Bottom - top + 2));
-                        using (Brush white = new SolidBrush(Color.FromArgb(248, 255, 255, 255)))
-                            g.FillPath(white, path);
-                        DrawContent(g, card, v, volume, ink);
-                        g.Restore(st);
-                    }
-
-                    using (Pen border = new Pen(Color.FromArgb(56, 255, 255, 255), 1f))
-                        g.DrawPath(border, path);
-                }
-            }
-            return bmp;
-        }
-
-        static void DrawContent(Graphics g, RectangleF card, float v, bool volume, Color color)
-        {
-            // Windows 11 system icons
-            string glyph;
-            if (!volume) glyph = "";
-            else if (v <= 0.001f) glyph = "";
-            else if (v < 0.34f) glyph = "";
-            else if (v < 0.67f) glyph = "";
-            else glyph = "";
-
-            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
-            using (Font icon = new Font("Segoe Fluent Icons", 18f, FontStyle.Regular, GraphicsUnit.Pixel))
-            using (Font num = new Font("Segoe UI Semibold", 12f, FontStyle.Regular, GraphicsUnit.Pixel))
-            using (Brush b = new SolidBrush(color))
-            {
-                sf.Alignment = StringAlignment.Center;
-                sf.LineAlignment = StringAlignment.Center;
-                g.DrawString(((int)Math.Round(v * 100)).ToString(), num, b, new RectangleF(card.X, card.Y + 10, card.Width, 20), sf);
-                g.DrawString(glyph, icon, b, new RectangleF(card.X, card.Bottom - 38, card.Width, 28), sf);
-            }
-        }
-
-        // Renders a few sample states to a PNG (used by --preview).
-        public void SavePreview(string file)
-        {
-            float[] levels = { 0.0f, 0.3f, 0.65f, 1.0f, 0.55f };
-            using (Bitmap sheet = new Bitmap(Width * levels.Length, Height))
-            using (Graphics g = Graphics.FromImage(sheet))
-            using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(0, 0, sheet.Width, sheet.Height),
-                Color.FromArgb(60, 110, 190), Color.FromArgb(200, 120, 140), 20f))
-            {
-                g.FillRectangle(bg, 0, 0, sheet.Width, sheet.Height);
-                for (int i = 0; i < levels.Length; i++)
-                {
-                    using (Bitmap under = sheet.Clone(new Rectangle(i * Width + Px(M), Px(M), Px(W), Px(H)), sheet.PixelFormat))
-                    using (Bitmap soft = Blur(under))
-                    using (Bitmap card = Compose(levels[i], i < 4, soft))
-                        g.DrawImage(card, new Rectangle(i * Width, 0, Width, Height));
-                }
-                sheet.Save(file, ImageFormat.Png);
-            }
-        }
-
-        // Pushes the rendered bitmap to the layered window.
-        void Apply(Bitmap bmp, int x, int y, int alphaValue)
-        {
-            IntPtr screenDc = Native.GetDC(IntPtr.Zero);
-            IntPtr memDc = Native.CreateCompatibleDC(screenDc);
-            IntPtr hBmp = IntPtr.Zero, old = IntPtr.Zero;
-            try
-            {
-                hBmp = bmp.GetHbitmap(Color.FromArgb(0));
-                old = Native.SelectObject(memDc, hBmp);
-                Native.SIZE size = new Native.SIZE(); size.cx = bmp.Width; size.cy = bmp.Height;
-                Native.POINT src = new Native.POINT();
-                Native.POINT dst = new Native.POINT(); dst.x = x; dst.y = y;
-                Native.BLENDFUNCTION bf = new Native.BLENDFUNCTION();
-                bf.BlendOp = 0; bf.BlendFlags = 0; bf.SourceConstantAlpha = (byte)alphaValue; bf.AlphaFormat = 1;
-                Native.UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, memDc, ref src, 0, ref bf, 2);
-            }
-            finally
-            {
-                if (old != IntPtr.Zero) Native.SelectObject(memDc, old);
-                if (hBmp != IntPtr.Zero) Native.DeleteObject(hBmp);
-                Native.DeleteDC(memDc);
-                Native.ReleaseDC(IntPtr.Zero, screenDc);
-            }
-        }
-    }
-
     // ------------------------------------------------------------------ touchpad reader
     class PadInfo
     {
@@ -622,7 +311,6 @@ namespace TrackpadEdge
         const float Gain = 1.4f;            // pad width fraction for a full 0..100% sweep = 1/Gain
 
         readonly NotifyIcon tray = new NotifyIcon();
-        readonly Osd osd = new Osd();
         readonly RawWindow window;
         readonly Dictionary<IntPtr, PadInfo> pads = new Dictionary<IntPtr, PadInfo>();
         readonly bool debug;
@@ -904,8 +592,8 @@ namespace TrackpadEdge
             }
 
             level = Math.Max(0f, Math.Min(1f, startLevel + (fx - startX) * Gain)); // finger right = more
-            if (IsVolume()) { Volume.Set(level); osd.ShowLevel("Volume", level); }
-            else { Brightness.Set(level); osd.ShowLevel("Brightness", level); }
+            if (IsVolume()) Volume.Set(level);
+            else Brightness.Set(level);
         }
 
         static bool IsButtonDown(PadInfo pad, byte[] report)
@@ -944,11 +632,6 @@ namespace TrackpadEdge
         static void Main(string[] args)
         {
             Native.SetProcessDPIAware();
-            if (args.Length == 2 && args[0] == "--preview")
-            {
-                using (Osd o = new Osd()) o.SavePreview(args[1]);
-                return;
-            }
             bool created;
             using (Mutex mx = new Mutex(true, "TrackpadEdge.SingleInstance", out created))
             {
