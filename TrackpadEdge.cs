@@ -81,6 +81,14 @@ namespace TrackpadEdge
 
         [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        public static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+        [DllImport("kernel32.dll")]
+        public static extern bool DeviceIoControl(IntPtr device, uint code, byte[] input, int inputSize, byte[] output, int outputSize, out int returned, IntPtr overlapped);
+
+        [DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint ms);
+        [DllImport("winmm.dll")] public static extern uint timeEndPeriod(uint ms);
+
         public delegate IntPtr LowLevelKeyboardProc(int code, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll", SetLastError = true)]
@@ -210,60 +218,112 @@ namespace TrackpadEdge
         }
     }
 
-    // ------------------------------------------------------------------ brightness (laptop panel, WMI)
+    // ------------------------------------------------------------------ brightness (laptop panel)
+    // Writes go straight to the display driver (under 1 ms; WMI takes 20-40 ms). Something below
+    // us replays earlier values a few hundred ms after each change, which made the screen jump
+    // back and forth, so for a short while after a slide we put our value back when that happens.
     static class Brightness
     {
+        const uint IOCTL_QUERY = 0x230498, IOCTL_SET = 0x23049C;
+        const int GuardMs = 1500;      // how long after the last change replays are overruled
+        const int RememberMs = 3000;   // values written this recently count as replays
+
+        static readonly IntPtr lcd = Native.CreateFile(@"\\.\LCD", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+        static readonly int[] wroteAt = new int[101];
+        static readonly bool[] wrote = new bool[101];
+        static readonly AutoResetEvent wake = new AutoResetEvent(false);
         static volatile int target = -1;
-        static int applied = -1;
+        static volatile int changedAt;
         static Thread worker;
-        public static bool Available = true;
+
+        static bool Busy { get { return target >= 0 && Environment.TickCount - changedAt < GuardMs; } }
 
         public static float Get()
         {
-            try
-            {
-                using (ManagementObjectSearcher s = new ManagementObjectSearcher("root\\WMI", "SELECT CurrentBrightness FROM WmiMonitorBrightness WHERE Active=TRUE"))
-                {
-                    foreach (ManagementObject o in s.Get())
-                        return Convert.ToInt32(o["CurrentBrightness"]) / 100f;
-                }
-            }
-            catch { }
-            Available = false;
-            return 0.5f;
+            if (Busy) return target / 100f; // the panel may be showing a replay right now
+            int v = Read();
+            return v < 0 ? 0.5f : v / 100f;
         }
 
         public static void Set(float level)
         {
-            target = (int)Math.Round(Math.Max(0f, Math.Min(1f, level)) * 100f);
+            int t = (int)Math.Round(Math.Max(0f, Math.Min(1f, level)) * 100f);
+            if (!Busy) Remember(Read()); // the level we started from can be replayed too
+            Remember(t);
+            target = t;
+            changedAt = Environment.TickCount;
             if (worker == null)
             {
                 worker = new Thread(Loop);
                 worker.IsBackground = true;
                 worker.Start();
             }
+            wake.Set();
+        }
+
+        static void Remember(int v)
+        {
+            if (v < 0 || v > 100) return;
+            wroteAt[v] = Environment.TickCount;
+            wrote[v] = true;
         }
 
         static void Loop()
         {
             while (true)
             {
-                int t = target;
-                if (t >= 0 && t != applied)
+                wake.WaitOne();
+                int applied = -1;
+                Native.timeBeginPeriod(1); // Sleep() is ~15 ms otherwise; a replay would be visible
+                while (Busy)
                 {
-                    try
+                    int t = target;
+                    if (t != applied) { Write(t); applied = t; }
+                    else
                     {
-                        using (ManagementObjectSearcher s = new ManagementObjectSearcher("root\\WMI", "SELECT * FROM WmiMonitorBrightnessMethods WHERE Active=TRUE"))
+                        int now = Read();
+                        if (now >= 0 && now <= 100 && now != t)
                         {
-                            foreach (ManagementObject o in s.Get())
-                                o.InvokeMethod("WmiSetBrightness", new object[] { (uint)1, (byte)t });
+                            // one of our own old values: overrule it. Anything else is you
+                            // changing brightness some other way, so let go.
+                            if (wrote[now] && Environment.TickCount - wroteAt[now] < RememberMs) Write(t);
+                            else target = -1;
                         }
                     }
-                    catch { }
-                    applied = t;
+                    Thread.Sleep(2);
                 }
-                Thread.Sleep(40);
+                Native.timeEndPeriod(1);
             }
+        }
+
+        static bool OnAc { get { return SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online; } }
+
+        static int Read()
+        {
+            byte[] o = new byte[3]; // policy, AC level, DC level
+            int n;
+            if (Native.DeviceIoControl(lcd, IOCTL_QUERY, null, 0, o, o.Length, out n, IntPtr.Zero))
+                return OnAc ? o[1] : o[2];
+            try
+            {
+                using (ManagementObjectSearcher s = new ManagementObjectSearcher("root\\WMI", "SELECT CurrentBrightness FROM WmiMonitorBrightness WHERE Active=TRUE"))
+                    foreach (ManagementObject m in s.Get()) return Convert.ToInt32(m["CurrentBrightness"]);
+            }
+            catch { }
+            return -1;
+        }
+
+        static void Write(int v)
+        {
+            byte[] i = { (byte)(OnAc ? 1 : 2), (byte)v, (byte)v };
+            int n;
+            if (Native.DeviceIoControl(lcd, IOCTL_SET, i, i.Length, null, 0, out n, IntPtr.Zero)) return;
+            try
+            {
+                using (ManagementObjectSearcher s = new ManagementObjectSearcher("root\\WMI", "SELECT * FROM WmiMonitorBrightnessMethods WHERE Active=TRUE"))
+                    foreach (ManagementObject m in s.Get()) m.InvokeMethod("WmiSetBrightness", new object[] { (uint)0, (byte)v });
+            }
+            catch { }
         }
     }
 
